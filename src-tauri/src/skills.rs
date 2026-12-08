@@ -67,12 +67,31 @@ fn collect(root: &Path, depth: usize, seen: &mut HashSet<PathBuf>, skills: &mut 
     Ok(())
 }
 
+fn provider_dir(agent: &str) -> Result<&'static str, String> {
+    match agent {
+        "codex" => Ok(".codex"),
+        "deepseek" => Ok(".dsh"),
+        "gemini" => Ok(".gemini"),
+        "claude" => Ok(".claude"),
+        _ => Err("未知厂商的技能目录".into()),
+    }
+}
+
+fn provider_home_env(agent: &str) -> &'static str {
+    match agent {
+        "codex" => "CODEX_HOME",
+        "deepseek" => "DSH_HOME",
+        "claude" => "CLAUDE_CONFIG_DIR",
+        _ => "GEMINI_CLI_HOME",
+    }
+}
+
 pub fn list(app: &tauri::AppHandle, store: &Store, agent: &str, project: Option<&str>, group: Option<&str>, names: &[String]) -> Result<Vec<Skill>, String> {
     let identity=agent;
     let kind=crate::agents::ensure_enabled(store,identity)?;
     let agent=kind.as_str();
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).ok_or("找不到用户目录")?;
-    let provider = match agent {"codex"=>".codex","deepseek"=>".dsh","gemini"=>".gemini",_=>return Err("未知厂商的技能目录".into())};
+    let provider = provider_dir(agent)?;
     let workspace = if identity != "codex" && identity != "deepseek" && group.is_none() {
         let id=crate::agents::private_conversation(store,identity,project)?;
         PathBuf::from(store.conversation_root(&id)?)
@@ -87,8 +106,14 @@ pub fn list(app: &tauri::AppHandle, store: &Store, agent: &str, project: Option<
         roots.push(dir.join(provider).join("skills"));
         roots.push(dir.join(".agents/skills"));
     }
-    let variable = match agent {"codex"=>"CODEX_HOME","deepseek"=>"DSH_HOME",_=>"GEMINI_CLI_HOME"};
-    roots.push(std::env::var_os(variable).map(PathBuf::from).unwrap_or_else(|| home.join(provider)).join("skills"));
+    let variable = provider_home_env(agent);
+    roots.push(
+        std::env::var_os(variable)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(provider))
+            .join("skills"),
+    );
     roots.push(home.join(".agents/skills"));
     // This machine's personal skill installation lives in CODEX_HOME, including
     // linked directories. Share those files with DeepSeek without copying them.
@@ -126,4 +151,46 @@ pub fn list(app: &tauri::AppHandle, store: &Store, agent: &str, project: Option<
         }
     }
     Ok(skills.into_values().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_mapping_includes_claude() {
+        assert_eq!(provider_dir("codex").as_deref(), Ok(".codex"));
+        assert_eq!(provider_dir("deepseek").as_deref(), Ok(".dsh"));
+        assert_eq!(provider_dir("gemini").as_deref(), Ok(".gemini"));
+        assert_eq!(provider_dir("claude").as_deref(), Ok(".claude"));
+        assert!(provider_dir("unknown").is_err());
+
+        assert_eq!(provider_home_env("codex"), "CODEX_HOME");
+        assert_eq!(provider_home_env("deepseek"), "DSH_HOME");
+        assert_eq!(provider_home_env("gemini"), "GEMINI_CLI_HOME");
+        assert_eq!(provider_home_env("claude"), "CLAUDE_CONFIG_DIR");
+    }
+
+    #[test]
+    fn collect_reads_claude_skill_directory() {
+        let base = std::env::temp_dir().join(format!("agentcrew-skills-test-{}", uuid::Uuid::new_v4()));
+        let skill_dir = base.join(".claude/skills/demo-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: demo-skill\ndescription: Demo Claude skill\n---\nBody\n",
+        )
+        .unwrap();
+
+        let mut skills = BTreeMap::new();
+        let mut seen = HashSet::new();
+        collect(&base.join(".claude/skills"), 0, &mut seen, &mut skills).unwrap();
+
+        let skill = skills.get("demo-skill").expect("should discover demo-skill");
+        assert_eq!(skill.name, "demo-skill");
+        assert_eq!(skill.description, "Demo Claude skill");
+        assert_eq!(skill.source, "本地技能");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

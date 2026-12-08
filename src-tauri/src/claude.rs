@@ -560,6 +560,11 @@ impl Runtime {
                 params![conversation, format!("claude:in:{turn_id}"), role, text],
             )
             .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO codex_messages(conversation_id,item_id,role,text,agent) VALUES(?1,?2,'task_start','running','claude')",
+                params![conversation, format!("claude:start:{turn_id}")],
+            )
+            .map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
             crate::events::emit_conversation_sync(&logical_cid);
             logical_cid
