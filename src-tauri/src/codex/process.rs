@@ -131,13 +131,24 @@ pub(super) fn command(executable: &Path) -> Command {
     command
 }
 
+pub(super) fn parse_codex_version(version: &str) -> Option<semver::Version> {
+    semver::Version::parse(version.strip_prefix("codex-cli ")?.trim()).ok()
+}
+
+pub(super) fn is_newer_codex_version(current: &str, candidate: &str) -> bool {
+    match (parse_codex_version(current), parse_codex_version(candidate)) {
+        (Some(cur), Some(cand)) => cand > cur,
+        _ => false,
+    }
+}
+
 pub(super) fn pick_codex(
     candidates: impl IntoIterator<Item = (PathBuf, String)>,
 ) -> Result<(PathBuf, String), String> {
     candidates
         .into_iter()
         .filter_map(|(path, version)| {
-            let parsed = semver::Version::parse(version.strip_prefix("codex-cli ")?).ok()?;
+            let parsed = parse_codex_version(&version)?;
             Some((parsed, path, version))
         })
         .max_by(|a, b| a.0.cmp(&b.0))

@@ -689,3 +689,41 @@
         println!("group chat passed; private context empty; DeepSeek dispatch rejected");
         runtime.shutdown();
     }
+
+    #[test]
+    fn newer_codex_version_comparison() {
+        assert!(is_newer_codex_version("codex-cli 0.174.0", "codex-cli 0.177.1"));
+        assert!(is_newer_codex_version("codex-cli 0.177.1", "codex-cli 1.0.0"));
+        assert!(!is_newer_codex_version("codex-cli 0.177.1", "codex-cli 0.177.1"));
+        assert!(!is_newer_codex_version("codex-cli 0.177.1", "codex-cli 0.174.0"));
+        assert!(!is_newer_codex_version("invalid", "codex-cli 0.177.1"));
+        assert!(!is_newer_codex_version("codex-cli 0.174.0", "invalid"));
+    }
+
+    #[test]
+    fn active_session_detection() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("active.sqlite")).unwrap();
+        assert!(!has_active_session(&store).unwrap());
+
+        let project = store.add_project(dir.path().to_str().unwrap()).unwrap();
+        store
+            .connect()
+            .unwrap()
+            .execute(
+                "INSERT INTO codex_sessions(conversation_id,thread_id,model,runtime_version,provider,status) VALUES(?1,'thread','model','codex-cli 0.174.0','openai','running')",
+                [&project.id],
+            )
+            .unwrap();
+        assert!(has_active_session(&store).unwrap());
+
+        store
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE codex_sessions SET status='completed' WHERE conversation_id=?1",
+                [&project.id],
+            )
+            .unwrap();
+        assert!(!has_active_session(&store).unwrap());
+    }

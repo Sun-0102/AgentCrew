@@ -156,7 +156,7 @@ impl Runtime {
 
     pub fn probe(&self, store: &Store) -> Reply {
         let _operation = self.operation.lock().map_err(|e| e.to_string())?;
-        let client = self.client(store)?;
+        let client = ensure_client_with_upgrade(&self.client, store, true)?;
         let account = client.request("account/read", json!({"refreshToken":false}))?;
         let models = model_catalog(&client)?;
         let mut sidebar_warning = None;

@@ -21,6 +21,14 @@ pub(super) struct Client {
 impl Client {
     pub(super) fn start(database: PathBuf) -> Result<Arc<Self>, String> {
         let (executable, version) = resolve_codex()?;
+        Self::start_resolved(database, executable, version)
+    }
+
+    pub(super) fn start_resolved(
+        database: PathBuf,
+        executable: PathBuf,
+        version: String,
+    ) -> Result<Arc<Self>, String> {
         let mut child = command(&executable)
             .args([
                 "app-server",
@@ -742,7 +750,29 @@ pub(super) fn model_catalog(client: &Client) -> Result<Vec<Value>, String> {
     Ok(models)
 }
 
-pub(super) fn ensure_client(slot: &Mutex<Option<Arc<Client>>>, store: &Store) -> Result<Arc<Client>, String> {
+pub(super) fn has_active_session(store: &Store) -> Result<bool, String> {
+    store
+        .connect()?
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM codex_sessions WHERE status IN ('starting','running','waiting_approval','cancel_requested','stopping'))",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
+}
+
+pub(super) fn ensure_client(
+    slot: &Mutex<Option<Arc<Client>>>,
+    store: &Store,
+) -> Result<Arc<Client>, String> {
+    ensure_client_with_upgrade(slot, store, false)
+}
+
+pub(super) fn ensure_client_with_upgrade(
+    slot: &Mutex<Option<Arc<Client>>>,
+    store: &Store,
+    check_upgrade: bool,
+) -> Result<Arc<Client>, String> {
     let mut slot = slot.lock().map_err(|e| e.to_string())?;
     if let Some(client) = slot.as_ref() {
         if client.healthy.load(Ordering::SeqCst)
@@ -754,10 +784,28 @@ pub(super) fn ensure_client(slot: &Mutex<Option<Arc<Client>>>, store: &Store) ->
                 .map_err(|e| e.to_string())?
                 .is_none()
         {
+            if check_upgrade {
+                if let Ok((executable, version)) = resolve_codex() {
+                    if is_newer_codex_version(&client.version, &version)
+                        && !has_active_session(store)?
+                        && client.compact_waiters.lock().unwrap().is_empty()
+                        && client.pending.lock().unwrap().is_empty()
+                    {
+                        client.stop()?;
+                        client.disconnected("Codex 已检测到新版本，正在切换到新版后台连接。");
+                        *slot = None;
+                        let upgraded =
+                            Client::start_resolved(store.path.clone(), executable, version)?;
+                        *slot = Some(upgraded.clone());
+                        return Ok(upgraded);
+                    }
+                }
+            }
             return Ok(client.clone());
         }
         client.stop()?;
         client.disconnected("Codex 后台连接已重建，上次执行结果未知。");
+        *slot = None;
     }
     let client = Client::start(store.path.clone())?;
     *slot = Some(client.clone());
